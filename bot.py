@@ -38,6 +38,7 @@ from aiogram.types import (
 
 import admin
 from core import (
+    INLINE_PAGE_SIZE,
     MAX_INPUT,
     MAX_PAGES,
     PAGE_SIZE,
@@ -51,9 +52,13 @@ from core import (
 )
 from services import (
     PROVIDER_ERRORS,
+    RecognitionUnavailable,
+    check_media_access,
     download,
     download_video,
+    extract_uploaded_audio,
     fetch_lyrics,
+    proxy_blocked,
     recognize,
     search,
     ytdlp,
@@ -114,12 +119,11 @@ async def send_audio(message, track):
 async def deliver_audio(message, track):
     video_id = track["id"]
     record = db.media("audio:" + video_id)
-    caption = f'<a href="https://t.me/{username}?start=music_yt_{video_id}">@{username}</a> | <a href="https://song.link/y/{video_id}">info</a>'
+    caption = f"@{username}"
     kwargs = {
         "title": track["title"][:128],
         "performer": track.get("artist", "")[:128] or None,
         "caption": caption,
-        "parse_mode": "HTML",
         "reply_markup": audio_keyboard(video_id),
     }
     if record:
@@ -163,7 +167,8 @@ async def send_video(message, url):
             },
         )
         db.save_media("video:" + key, {"url": url, "file_id": sent.video.file_id})
-        if "tiktok.com" in (urlsplit(url).hostname or ""):
+        host = urlsplit(url).hostname or ""
+        if host == "tiktok.com" or host.endswith(".tiktok.com"):
             try:
                 track = await recognize(str(path), directory)
                 if track:
@@ -172,7 +177,7 @@ async def send_video(message, url):
                 log.warning("Automatic recognition failed: %s", type(error).__name__)
 
 
-async def recognized(message, track, owner, key=None):
+async def recognized(message, track, owner, key=None, *, fallback=None):
     title, artist = (
         str(track.get("title") or "Без названия")[:200],
         str(track.get("subtitle") or "")[:200],
@@ -180,12 +185,13 @@ async def recognized(message, track, owner, key=None):
     edit_video = bool(key and message.video)
     key = key or secrets.token_hex(12)
     db.save_media("match:" + key, {"title": title, "artist": artist})
-    caption = f"<code>{escape(title)} — {escape(artist)}</code>\n\n@{username}"
+    credit = f"{title} — {artist}" if artist else title
+    caption = f"<code>{escape(credit)}</code>\n\n@{username}"
     if edit_video:
         video = db.media("video:" + key) or {}
         if video.get("url"):
             url = escape(video["url"], quote=True)
-            caption = f'<code>{escape(title)} — {escape(artist)}</code>\n<a href="https://t.me/{username}?start=video_id_{key}">🎧 Shazam</a> | <a href="{url}">source</a>'
+            caption = f'<code>{escape(credit)}</code>\n\n🎧 <a href="https://t.me/{username}?start=video_id_{key}">Shazam</a> | <a href="{url}">source</a>'
         await message.edit_caption(
             caption=caption,
             parse_mode="HTML",
@@ -196,13 +202,21 @@ async def recognized(message, track, owner, key=None):
             caption, parse_mode="HTML", reply_markup=recognition_keyboard(key, title, artist)
         )
     try:
+        # A known match can be sent even when the search provider is offline.
+        cached = db.matched_audio(title, artist)
+        if cached:
+            await send_audio(message, cached)
+            return
         results = await search(f"{title} {artist}", PAGE_SIZE)
         if results:
             await send_audio(message, results[0])
             return
     except REQUEST_ERRORS as error:
         log.warning("Matched audio unavailable: %s", type(error).__name__)
-    await message.answer("Трек распознан, но аудио недоступно. Попробуй ссылки выше.")
+    if fallback is not None:
+        await fallback()
+    else:
+        await message.answer("Трек распознан, но аудио недоступно. Попробуй ссылки выше.")
 
 
 def prune_sessions():
@@ -215,8 +229,29 @@ def prune_sessions():
         sessions.popitem(last=False)
 
 
+async def show_cached(message, query, owner):
+    tracks = db.cached_songs(query, PAGE_SIZE)
+    if not tracks:
+        if proxy_blocked("music.youtube.com"):
+            await message.answer(
+                "Поиск по названию недоступен из сети бота. Для распознавания пришли аудио или видео файлом до 20 МБ."
+            )
+            return
+        await message.answer(
+            "Сейчас не могу получить этот трек. Поиск в YouTube Music недоступен. Попробуй позже."
+        )
+        return
+    key = remember(query, tracks, owner, message.chat.id)
+    await message.answer("🎧 Доступны в Telegram", reply_markup=keyboard(key, tracks, 0, False))
+
+
 async def show_results(message, query, owner):
-    tracks = await search(query, PAGE_SIZE + 1)
+    try:
+        tracks = await search(query, PAGE_SIZE + 1)
+    except PROVIDER_ERRORS as error:
+        log.warning("YouTube Music search failed: %s", type(error).__name__)
+        await show_cached(message, query, owner)
+        return
     if not tracks:
         await message.answer("Ничего не нашлось 😔 Попробуй другое название или отправь музыку.")
         return
@@ -276,7 +311,17 @@ async def start(message: Message):
             )
             return
 
-    await message.answer(db.get("welcome", WELCOME))
+    greeting = db.get("welcome", WELCOME)
+    if (
+        proxy_blocked("music.youtube.com")
+        and proxy_blocked("www.tiktok.com")
+        and greeting == WELCOME
+    ):
+        greeting = (
+            "👋 Привет! Пришли голосовое, аудио или видео до 20 МБ, чтобы узнать музыку. "
+            "Сейчас серверу недоступны поиск по названию и ссылки TikTok."
+        )
+    await message.answer(greeting)
     if admin.allowed(message):
         await message.answer("/admin — доступные команды администратора")
 
@@ -284,8 +329,13 @@ async def start(message: Message):
 @dp.message(Command("help"))
 async def help_message(message: Message):
     await message.answer(
-        "Напиши название песни или имя исполнителя. Выбери трек из списка.\n"
-        "Для распознавания пришли запись до 20 МБ. Музыка должна звучать в первые 12 секунд.\n"
+        (
+            "Сейчас поиск по названию недоступен.\n"
+            if proxy_blocked("music.youtube.com")
+            else "Напиши название песни или имя исполнителя. Выбери трек из списка.\n"
+        )
+        + "Для распознавания пришли запись до 20 МБ. Проверю до трёх отрывков по 12 секунд.\n"
+        "/audio — извлечь звук из своего видео без распознавания\n"
         "/cancel — остановить запрос\n/privacy — обработка данных\n/id — узнать свой ID"
     )
 
@@ -293,8 +343,8 @@ async def help_message(message: Message):
 @dp.message(Command("privacy"))
 async def privacy(message: Message):
     await message.answer(
-        "Текст поиска передаётся YouTube. Из аудио и видео создаётся 12-секундный "
-        "фрагмент для распознавания через ShazamIO. Временные файлы удаляются после "
+        "Команда /audio работает локально без Shazam. Текст поиска передаётся YouTube. Из аудио и видео выбираются до трёх отрывков "
+        "по 12 секунд для распознавания через ShazamIO. Временные файлы удаляются после "
         "обработки. Запросы и найденные треки хранятся в памяти до часа. "
         "Ссылки обрабатываются через yt-dlp на соответствующем сайте. "
         "Название и исполнитель передаются LRCLIB для поиска текста. "
@@ -302,7 +352,7 @@ async def privacy(message: Message):
     )
 
 
-async def execute(message, owner, operation):
+async def execute(message, owner, operation, *, progress="🔎 Ищу музыку…"):
     if owner in active:
         await message.answer("⏳ Уже обрабатываю твой запрос. Для отмены отправь /cancel.")
         return
@@ -313,7 +363,7 @@ async def execute(message, owner, operation):
     running[owner] = asyncio.current_task()
     status = None
     try:
-        status = await message.answer("🔎 Ищу музыку…")
+        status = await message.answer(progress)
         async with workers:
             await operation()
     except UserError as error:
@@ -322,9 +372,7 @@ async def execute(message, owner, operation):
         await message.answer("Сервис долго не отвечает. Попробуй ещё раз позже.")
     except REQUEST_ERRORS as error:
         log.warning("Request failed: %s", type(error).__name__)
-        await message.answer(
-            "Не удалось обработать запрос 😔 Попробуй ещё раз или отправь другой фрагмент."
-        )
+        await message.answer("Не удалось завершить запрос. Попробуй позже или отправь /help.")
     finally:
         active.discard(owner)
         running.pop(owner, None)
@@ -335,32 +383,85 @@ async def execute(message, owner, operation):
                 log.debug("Cannot delete status: %s", type(error).__name__)
 
 
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".3gp"}
+
+
+def is_video(message):
+    return bool(
+        message.video
+        or message.video_note
+        or (
+            message.document
+            and (
+                (message.document.mime_type or "").startswith("video/")
+                or Path(message.document.file_name or "").suffix.lower() in VIDEO_EXTENSIONS
+            )
+        )
+    )
+
+
+@dp.message(Command("audio"))
+async def audio_only(message: Message):
+    upload = message if is_video(message) else message.reply_to_message
+    if (
+        not upload
+        or not is_video(upload)
+        or not upload.from_user
+        or upload.from_user.id != message.from_user.id
+    ):
+        await message.answer(
+            "Пришли видео с подписью /audio или ответь этой командой на своё видео."
+        )
+        return
+    if upload.has_protected_content:
+        await message.answer("Это видео защищено от копирования.")
+        return
+    await media(upload, extract_only=True)
+
+
 @dp.message(F.text)
 async def text(message: Message):
     query = message.text.strip()
     if query == "🔍":
         await message.answer("Отправь название, слова песни или фрагмент музыки 🎶")
         return
-    if not 1 <= len(query) <= 300:
+    # Shared posts often include hashtags or commentary around the URL.
+    links = re.findall(r"https?://[^\s<>]+", query, flags=re.IGNORECASE)
+    if len(links) > 1:
+        await message.answer("Пришли одну ссылку на ролик за раз.")
+        return
+    if links:
+        query = links[0].rstrip(".,!?;»")
+    elif not 1 <= len(query) <= 300:
         await message.answer("Отправь запрос длиной до 300 символов.")
         return
 
     async def operation():
-        if query.lower().startswith(("http://", "https://")):
+        if links:
             url = media_url(query)
             await send_video(message, url)
         else:
             await show_results(message, query, message.from_user.id)
 
-    await execute(message, message.from_user.id, operation)
+    await execute(
+        message,
+        message.from_user.id,
+        operation,
+        progress="📹 Проверяю ролик…" if links else "🔎 Ищу музыку…",
+    )
 
 
 @dp.message(F.voice | F.audio | F.video | F.video_note | F.document)
-async def media(message: Message):
+async def media(message: Message, *, extract_only=False):
     attachment = (
         message.voice or message.audio or message.video or message.video_note or message.document
     )
-    if message.document and not (message.document.mime_type or "").startswith(("audio/", "video/")):
+    if (
+        message.document
+        and not (message.document.mime_type or "").startswith(("audio/", "video/"))
+        and Path(message.document.file_name or "").suffix.lower()
+        not in VIDEO_EXTENSIONS | {".m4a", ".mp3", ".ogg", ".opus", ".wav", ".flac", ".aac"}
+    ):
         await message.answer("Отправь аудио или видео, пожалуйста.")
         return
     if attachment.file_size and attachment.file_size > MAX_INPUT:
@@ -368,21 +469,67 @@ async def media(message: Message):
         return
 
     async def operation():
-        remote = await message.bot.get_file(attachment.file_id)
-        if remote.file_size and remote.file_size > MAX_INPUT:
-            raise UserError("Пришли фрагмент до 20 МБ.")
         with tempfile.TemporaryDirectory(prefix="music-bot-") as directory:
             source = Path(directory) / "input"
-            await message.bot.download_file(remote.file_path, destination=source, timeout=60)
-            if source.stat().st_size > MAX_INPUT:
+            try:
+                remote = await message.bot.get_file(attachment.file_id, request_timeout=12)
+                if remote.file_size and remote.file_size > MAX_INPUT:
+                    raise UserError("Пришли фрагмент до 20 МБ.")
+                if not remote.file_path:
+                    raise UserError("Telegram не вернул файл. Пришли запись заново.")
+                await message.bot.download_file(remote.file_path, destination=source, timeout=45)
+            except UserError:
+                raise
+            except REQUEST_ERRORS as error:
+                log.warning("Telegram file retrieval failed: %s", type(error).__name__)
+                raise UserError(
+                    "Не удалось получить файл из Telegram. Пришли запись заново, до 20 МБ."
+                ) from None
+            size = source.stat().st_size
+            if not size or (remote.file_size and size != remote.file_size):
+                raise UserError("Файл загрузился не полностью. Пришли его ещё раз.")
+            if size > MAX_INPUT:
                 raise UserError("Пришли фрагмент до 20 МБ.")
-            track = await recognize(str(source), directory)
-            if not track:
-                await message.answer("Не узнал музыку 😔 Пришли фрагмент, где её слышно чётче.")
-                return
-            await recognized(message, track, message.from_user.id)
 
-    await execute(message, message.from_user.id, operation)
+            async def soundtrack(reason=""):
+                output = await extract_uploaded_audio(source, directory)
+                await message.answer_audio(
+                    FSInputFile(output), title="Звук из видео", caption=reason or "Звук из видео"
+                )
+
+            if extract_only:
+                await soundtrack()
+                return
+
+            can_extract = (
+                is_video(message)
+                and not message.has_protected_content
+                and message.chat.type == "private"
+            )
+            try:
+                track = await recognize(str(source), directory)
+            except RecognitionUnavailable:
+                if not can_extract:
+                    raise
+                await soundtrack("Распознавание недоступно. Это звук из твоего видео.")
+                return
+            if not track:
+                if can_extract:
+                    await soundtrack("Не удалось определить песню. Это звук из твоего видео.")
+                else:
+                    await message.answer("Не узнал музыку 😔 Пришли фрагмент, где её слышно чётче.")
+                return
+            if can_extract:
+                await recognized(message, track, message.from_user.id, fallback=soundtrack)
+            else:
+                await recognized(message, track, message.from_user.id)
+
+    await execute(
+        message,
+        message.from_user.id,
+        operation,
+        progress="🎧 Извлекаю звук…" if extract_only else "🎧 Распознаю музыку…",
+    )
 
 
 async def send_lyrics(message, record):
@@ -424,7 +571,11 @@ async def callback(call: CallbackQuery):
                         await call.message.answer("Не узнал музыку 😔 Пришли другой фрагмент.")
             else:
                 query = f"{record['title']} {record['artist']}"
-                tracks = await search(query, PAGE_SIZE + 1)
+                try:
+                    tracks = await search(query, PAGE_SIZE + 1)
+                except PROVIDER_ERRORS:
+                    await show_cached(call.message, query, call.from_user.id)
+                    return
                 if not tracks:
                     await call.message.answer(
                         "Других вариантов не нашлось. Попробуй другой фрагмент."
@@ -477,7 +628,13 @@ async def callback(call: CallbackQuery):
                 return
             start = index * PAGE_SIZE
             end = start + PAGE_SIZE
-            found = await search(session["query"], end + 1)
+            try:
+                found = await search(session["query"], end + 1)
+            except PROVIDER_ERRORS:
+                await call.message.answer(
+                    "Сейчас не получается загрузить следующую страницу. Уже найденные треки остались выше."
+                )
+                return
             # Keep indices stable for buttons in earlier messages, even if rankings change.
             tracks = session["tracks"].copy()
             seen = {item["id"] for item in tracks}
@@ -506,8 +663,8 @@ async def inline(query: InlineQuery):
         page = int(query.offset or 0)
         if not 0 <= page < MAX_PAGES:
             raise ValueError()
-        start = page * PAGE_SIZE
-        end = start + PAGE_SIZE
+        start = page * INLINE_PAGE_SIZE
+        end = start + INLINE_PAGE_SIZE
         async with asyncio.timeout(8):
             async with workers:
                 tracks = await search(query.query.strip(), end + 1)
@@ -668,11 +825,15 @@ async def main(check=False):
                 raise SystemExit(
                     "У бота установлен webhook. Для long polling сначала отключи его на стороне Telegram."
                 )
-            if check:
-                print(
-                    "OK: FFmpeg, FFprobe, SQLite, Telegram getMe и getWebhookInfo. Webhook отсутствует."
-                )
-                return
+            if check or os.getenv("CODEX_PROXY_CERT"):
+                access = await check_media_access()
+                for host, state in access.items():
+                    log.info("Media access: %s — %s", host, state)
+                if check:
+                    print("OK: FFmpeg, FFprobe, SQLite и Telegram. Webhook отсутствует.")
+                    if not all(state.startswith(("HTTP 2", "HTTP 3")) for state in access.values()):
+                        raise SystemExit("Проверь доступ к медиасервисам. См. результаты выше.")
+                    return
             log.info("Starting polling for @%s", username)
             await app.start_polling(
                 bot,
@@ -695,6 +856,7 @@ async def main(check=False):
 if __name__ == "__main__":
     logging.basicConfig(level=logging.WARNING)
     log.setLevel(logging.INFO)
+    logging.getLogger("services").setLevel(logging.INFO)
     parser = argparse.ArgumentParser(description="Telegram music bot")
     parser.add_argument(
         "--check",

@@ -28,7 +28,7 @@ class CoreTests(unittest.TestCase):
                 media_url(url)
 
     def test_labels(self):
-        self.assertEqual(label({"title": "Six Days", "duration": 233}), "• 3:53 • Six Days")
+        self.assertEqual(label({"title": "Six Days", "duration": 233}), "Six Days")
         self.assertEqual(label({"title": "Song", "duration": None}), "Song")
         self.assertLessEqual(len(label({"title": "Я" * 200, "duration": 233})), 200)
         self.assertEqual(label({"title": "a\nb", "duration": float("nan")}), "a b")
@@ -45,14 +45,14 @@ class CoreTests(unittest.TestCase):
         self.assertEqual([t["title"] for t in tracks], ["Song"])
 
     def test_pages_and_callback_limits(self):
-        tracks = [{"id": str(i), "title": f"Track {i}", "duration": 10} for i in range(25)]
+        tracks = [{"id": str(i), "title": f"Track {i}", "duration": 10} for i in range(17)]
         first = keyboard("123456abcdef", tracks, 0, True)["inline_keyboard"]
-        self.assertEqual(len(first), 14)
-        self.assertEqual(first[-2][0]["style"], "success")
+        self.assertEqual(len(first), 10)
+        self.assertEqual(first[-2][0]["text"], "➕ Больше треков")
         self.assertEqual(first[-2][0]["callback_data"], "more:123456abcdef:1")
         self.assertEqual(first[-1][0]["switch_inline_query_current_chat"], "")
         second = keyboard("123456abcdef", tracks, 1, True)["inline_keyboard"]
-        self.assertEqual(second[0][0]["callback_data"], "play:123456abcdef:12")
+        self.assertEqual(second[0][0]["callback_data"], "play:123456abcdef:8")
         self.assertEqual(len(keyboard("123456abcdef", tracks, 2, False)["inline_keyboard"]), 2)
         for row in first + second:
             if "callback_data" in row[0]:
@@ -70,7 +70,7 @@ class CoreTests(unittest.TestCase):
                 }
             ]
         )[0]
-        self.assertEqual(label(result), "• 3:53 • Six Days — DJ Shadow")
+        self.assertEqual(label(result), "Six Days — DJ Shadow")
 
 
 class ExternalDataTests(unittest.TestCase):

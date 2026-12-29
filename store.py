@@ -9,6 +9,7 @@ import time
 class Store:
     def __init__(self, path):
         self.db = sqlite3.connect(path)
+        self.db.create_function("casefold", 1, str.casefold, deterministic=True)
         self.db.executescript("""
         PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -118,3 +119,27 @@ class Store:
     def blocked(self, chat_id):
         with self.db:
             self.db.execute("UPDATE chats SET alive=0 WHERE id=?", (chat_id,))
+
+    def cached_songs(self, query, limit):
+        rows = self.db.execute(
+            """SELECT data FROM media WHERE id GLOB 'audio:*'
+               AND json_extract(data,'$.file_id') IS NOT NULL
+               AND instr(casefold(coalesce(json_extract(data,'$.title'),'') || ' ' ||
+                   coalesce(json_extract(data,'$.artist'),'')),?)>0
+               ORDER BY rowid DESC LIMIT ?""",
+            (query.casefold(), limit),
+        )
+        return [json.loads(row[0]) for row in rows]
+
+    def matched_audio(self, title, artist):
+        if not title or not artist:
+            return None
+        row = self.db.execute(
+            """SELECT data FROM media WHERE id GLOB 'audio:*'
+               AND json_extract(data,'$.file_id') IS NOT NULL
+               AND casefold(coalesce(json_extract(data,'$.title'),''))=?
+               AND casefold(coalesce(json_extract(data,'$.artist'),''))=?
+               ORDER BY rowid DESC LIMIT 1""",
+            (title.casefold(), artist.casefold()),
+        ).fetchone()
+        return json.loads(row[0]) if row else None

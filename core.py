@@ -15,7 +15,8 @@ WELCOME = """👋 Привет!
 🔗 Ссылку на видео в Instagram, Tik-Tok, YouTube и другие сайты
 
 🕺 Наслаждайся!"""
-PAGE_SIZE = 12
+PAGE_SIZE = 8
+INLINE_PAGE_SIZE = 12
 MAX_PAGES = 10
 MAX_INPUT = 20 * 1024 * 1024
 MAX_OUTPUT = 49 * 1024 * 1024
@@ -39,6 +40,8 @@ class UserError(ValueError):
 
 def media_url(text):
     url = text.strip()
+    if len(url) > 2048:
+        raise UserError("Пришли короткую ссылку на ролик без дополнительных параметров.")
     error = (
         "Пришли HTTPS-ссылку на YouTube, Instagram, TikTok, VK, SoundCloud, Vimeo или Dailymotion."
     )
@@ -95,16 +98,10 @@ def normalize(entries):
 
 
 def label(track):
-    duration = track.get("duration")
-    prefix = ""
-    if isinstance(duration, (float, int)) and 0 <= duration < 10**9:
-        seconds = int(duration)
-        prefix = f"• {seconds // 60}:{seconds % 60:02d} • "
     title = " ".join(track["title"].split())
     if track.get("artist"):
         title += " — " + " ".join(track["artist"].split())
-    result = prefix + title
-    return result[:200]
+    return title[:200]
 
 
 def keyboard(key, tracks, page, has_more):
@@ -118,7 +115,6 @@ def keyboard(key, tracks, page, has_more):
             [
                 {
                     "text": "➕ Больше треков",
-                    "style": "success",
                     "callback_data": f"more:{key}:{page + 1}",
                 }
             ]
@@ -128,7 +124,7 @@ def keyboard(key, tracks, page, has_more):
 
 
 def audio_keyboard(video_id, lyrics=True, *, inline_bot=None):
-    rows = []
+    row = []
     if lyrics:
         # An inline callback has no chat message to reply to. Open the bot privately.
         target = (
@@ -136,9 +132,9 @@ def audio_keyboard(video_id, lyrics=True, *, inline_bot=None):
             if inline_bot
             else {"callback_data": f"lyrics:{video_id}:0"}
         )
-        rows.append([{"text": "🔤 Текст песни", **target}])
-    rows.append([{"text": "🔍", "switch_inline_query_current_chat": ""}])
-    return {"inline_keyboard": rows}
+        row.append({"text": "🔤 Текст песни", **target})
+    row.append({"text": "🔍", "switch_inline_query_current_chat": ""})
+    return {"inline_keyboard": [row]}
 
 
 def recognition_keyboard(key, title, artist, wrong=True):
