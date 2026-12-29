@@ -1,4 +1,6 @@
-aiogram>=3.25,<4
+aiogram>=3.34,<4
 shazamio==0.8.1
 yt-dlp[default]>=2026.6.9
 ytmusicapi>=1.11,<2
+aiohttp>=3.9,<4
+requests>=2.31,<3

@@ -1,192 +1,215 @@
 # Shazam Telegram Bot
 
-A Telegram bot for finding songs, recognizing music and downloading public audio and video. Send a song title, an artist, a voice message or a video link, and the bot handles the search and media processing.
+**Узнайте, что за песня играет в видео, найдите трек по одной строчке и поделитесь им в Telegram.**
 
-Built with Python and aiogram, with YouTube Music for search, ShazamIO for recognition and FFmpeg for audio processing.
+Бот принимает текст, голосовые сообщения, аудио, видео и ссылки. Для распознавания достаточно короткой записи. Если совпадение найдено, бот покажет название, исполнителя и ссылки на музыкальные сервисы. Если первая версия не подошла, кнопка «Неправильная песня» откроет другие результаты.
 
-## Features
+[Быстрый старт](#быстрый-старт) · [Docker](#docker) · [Настройки](#настройки) · [Команды](#команды) · [Эксплуатация](#эксплуатация) · [Разработка](#разработка)
 
-- **Music search:** look up tracks by title, artist or a phrase from a song.
-- **Audio delivery:** select a result to receive an MP3 with track metadata and a song.link URL.
-- **Music recognition:** identify music in voice messages, audio files, videos and video messages.
-- **Video downloads:** download a public video and recognize its soundtrack.
-- **Lyrics:** retrieve lyrics from YouTube Music, with LRCLIB as a fallback.
-- **Inline search:** find tracks from the message field in any chat where inline bots are available.
-- **Audio caching:** reuse Telegram file IDs instead of downloading the same track repeatedly.
-- **Search pagination:** keep earlier results available while loading more tracks.
-- **Admin tools:** manage the welcome message, view statistics, prepare broadcasts and track referral links.
+## Что отправить боту
 
-The first search response contains up to 12 tracks. Additional pages contain up to 10 results each.
+| Вход | Что произойдёт |
+| --- | --- |
+| Название, исполнитель или фраза из песни | YouTube Music вернёт список песен. Нажмите на строку, чтобы выбрать трек. |
+| Голосовое, аудиофайл, видео или кружок | FFmpeg выделит первые 12 секунд звука. ShazamIO рассчитает акустический отпечаток и запросит совпадение. |
+| Публичная HTTPS-ссылка на ролик | Если источник доступен, бот отправит видео с кнопкой распознавания. Для TikTok он также попробует распознать музыку сразу. |
+| Кнопка «Текст песни» | Бот проверит YouTube Music, затем LRCLIB. В инлайн-режиме кнопка открывает личный чат. |
+| `@имя_бота запрос` в другом чате | Telegram покажет инлайн-результаты. Для этой функции нужна [настройка через BotFather](#инлайн-поиск). |
 
-## Requirements
+Для распознавания выберите отрывок, где музыка слышна с первой секунды. Поиск по словам использует релевантность YouTube Music. Точного совпадения с текстом песни сервис не гарантирует.
 
-- Python 3.11 or 3.12
-- FFmpeg, with both `ffmpeg` and `ffprobe` available on `PATH`
-- A Telegram bot token from [@BotFather](https://t.me/BotFather)
-- Internet access to Telegram and the external music services
+Бот принимает ссылки на YouTube, Instagram, TikTok, VK, SoundCloud, Vimeo и Dailymotion. Поддержка домена означает, что ссылка пройдёт первичную проверку. Доступность конкретной публикации зависит от региона, формата, сайта и версии yt-dlp. Бот не использует cookies браузера. Сохраняйте и пересылайте только материалы, на использование которых у вас есть права.
 
-Python 3.13 and later have not been verified with the pinned ShazamIO version.
+## Быстрый старт
 
-## Quick start
-
-Clone the repository:
+Понадобятся Python 3.11 или 3.12, команды `ffmpeg` и `ffprobe` в PATH и отдельный токен от [@BotFather](https://t.me/BotFather). Для создания бота отправьте BotFather команду `/newbot`. Храните токен в менеджере секретов или локальном файле `.env`.
 
 ```sh
 git clone https://github.com/SheraInf/shazam-telegram-bot.git
 cd shazam-telegram-bot
 ```
 
-### Windows
+### Linux и macOS
 
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-Copy-Item .env.example .env
-notepad .env
-.\.venv\Scripts\python.exe bot.py
-```
-
-### Linux / macOS
-
-Install FFmpeg using your system's package manager, then:
+В Ubuntu установите системные пакеты командой `sudo apt install python3-venv ffmpeg`. В macOS с Homebrew используйте `brew install ffmpeg`.
 
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-cp .env.example .env
-# Edit .env before starting the bot.
+python -m pip check
+test -f .env || cp .env.example .env
+chmod 600 .env
+```
+
+Впишите токен в `BOT_TOKEN` и выполните проверку перед запуском.
+
+```sh
+python bot.py --check
 python bot.py
 ```
 
-Set `BOT_TOKEN` in `.env`. Keep this file private.
+### Windows PowerShell
 
-The bot uses long polling. Run one instance per token and remove any existing webhook before starting it.
+После установки FFmpeg откройте новое окно PowerShell и убедитесь, что `ffmpeg -version` и `ffprobe -version` работают.
 
-## Configuration
-
-| Variable | Purpose |
-| --- | --- |
-| `BOT_TOKEN` | Telegram bot token; required |
-| `ADMIN_IDS` | Comma-separated Telegram user IDs allowed to use admin commands |
-| `INLINE_CACHE_CHAT_ID` | Optional storage chat for audio selected through inline search |
-| `DB_PATH` | Optional SQLite path; defaults to `bot.sqlite3` next to `bot.py` |
-
-Environment variables take precedence over values in `.env`.
-
-To configure an administrator, start the bot, send `/id`, add your user ID to `ADMIN_IDS`, and restart the process. Admin access is never assigned automatically to the first user.
-
-## Using the bot
-
-Send one of the following:
-
-- A song title or artist name.
-- A text phrase to search through YouTube Music.
-- A voice message or audio recording containing music.
-- A video or video message.
-- A supported public HTTPS video link.
-
-Text searches return a list of tracks. Selecting a track sends its audio file, and the lyrics button retrieves the available text.
-
-Video links return a downloaded video with a recognition action. A successful match adds the song title, artist and links to external music searches. TikTok links also attempt automatic recognition.
-
-Supported link domains include YouTube, Instagram, TikTok, VK, SoundCloud, Vimeo and Dailymotion. Availability depends on the source site.
-
-## Inline search
-
-Enable inline mode with `/setinline` in @BotFather. Then type:
-
-```text
-@your_bot_username song title
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+notepad .env
+.\.venv\Scripts\python.exe bot.py --check
+.\.venv\Scripts\python.exe bot.py
 ```
 
-Cached tracks can be sent directly as audio.
+**Что проверяет `--check`**
+Команда проверяет параметры запуска и наличие FFmpeg, открывает SQLite, создаёт недостающие таблицы и индексы, вызывает Telegram `getMe` и `getWebhookInfo`. Она завершается без получения обновлений и отправки сообщений. Успех означает, что Telegram принял токен и webhook отсутствует. Отдельно проверьте доступность музыкальных сервисов в сети развёртывания.
 
-For uncached tracks to become audio after selection:
-
-1. Enable `/setinlinefeedback` and set it to `100%` in @BotFather.
-2. Set `INLINE_CACHE_CHAT_ID` to a storage chat where the bot can send messages.
-3. Start the bot in that chat, or grant posting permission if using a channel.
-
-The selected result initially appears as text and is replaced with audio after download. Without a storage chat, uncached results provide a link to retrieve the track in the bot's private conversation.
-
-## Commands
-
-| Command | Action |
-| --- | --- |
-| `/start` | Show the welcome message or open a shared media link |
-| `/cancel` | Cancel the current operation or pending admin input |
-| `/id` | Show your user ID and the current chat ID |
-| `/privacy` | Explain data processing |
-| `/admin` | Open the admin menu |
-| `/statistics` | Show known participants and group counts |
-| `/set_start_msg` | Update the welcome message |
-| `/set_inline` | Enable or disable inline search within the application |
-| `/broadcast` | Prepare a message, preview it and confirm delivery |
-| `/referral_system_menu` | Create, disable and inspect referral links |
-
-Administrator commands require an ID listed in `ADMIN_IDS`. Broadcasts require a separate confirmation after preview.
-
-## Storage and processing
-
-SQLite stores application settings, user and chat IDs, referral attribution and cached Telegram media IDs. Referral statistics count a user's first registration through an active referral link.
-
-Search sessions are kept in memory for approximately one hour, with a maximum of 500 sessions. Search buttons expire after a restart; cached media and shared media links remain in SQLite.
-
-Temporary media files are removed after processing. Recognition analyzes the first 12 seconds, so trim a recording if the music starts later.
+Бот работает через long polling. Запускайте один процесс на токен. Если webhook уже настроен, сначала согласуйте переключение с владельцем действующей интеграции. Приложение не удаляет webhook автоматически.
 
 ## Docker
 
+Образ запускается от пользователя с UID `10001`. В рабочий образ попадают код и зависимости. База хранится в отдельном томе. Подготовьте `.env` по образцу и оставьте `DB_PATH` закомментированным для стандартного пути контейнера.
+
 ```sh
-docker build -t music-bot .
+docker build -t music-bot:local .
 docker volume create music-bot-data
-docker run --rm --env-file .env \
-  -e DB_PATH=/data/bot.sqlite3 \
-  -v music-bot-data:/data \
-  music-bot
+docker run --rm --env-file .env -v music-bot-data:/data music-bot:local python bot.py --check
+docker run -d --name music-bot --restart unless-stopped --init \
+  --env-file .env -v music-bot-data:/data music-bot:local
+docker logs --tail 50 music-bot
 ```
 
-The volume preserves the database between container runs. The Docker configuration is included, but the image build has not been verified.
+Для остановки используйте `docker stop -t 30 music-bot`. При замене тома локальным каталогом проверьте права UID `10001` на запись в каталог и создание файлов WAL. Публиковать порты не требуется.
 
-## Tests
+Если сборка идёт через корпоративный прокси, можно временно подключить доверенный набор сертификатов хоста. Замените путь на свой. Сертификаты монтируются только на шаге установки зависимостей.
+
+```sh
+docker build --secret id=ca_bundle,src=/etc/ssl/certs/ca-certificates.crt -t music-bot:local .
+```
+
+## Настройки
+
+Переменные процесса имеют приоритет над `.env` рядом с `bot.py`. После изменений перезапустите процесс. Для Docker пересоздайте контейнер с обновлённым окружением и прежним томом.
+
+| Переменная | Обязательность | Назначение |
+| --- | --- | --- |
+| `BOT_TOKEN` | Да | Токен Telegram. В управляемой среде Codex поддерживается подстановка секрета через HTTPS-прокси для `api.telegram.org`. |
+| `ADMIN_IDS` | Нет | Положительные числовые ID администраторов через запятую. По умолчанию список пуст. |
+| `INLINE_CACHE_CHAT_ID` | Нет | Числовой ID закрытого служебного чата, куда бот может отправлять выбранное аудио. |
+| `DB_PATH` | Нет | Локально — `bot.sqlite3` рядом с кодом, в Docker — `/data/bot.sqlite3`. Родительский каталог должен существовать. |
+
+### Инлайн-поиск
+
+1. В BotFather включите `/setinline` и задайте подсказку для строки поиска.
+2. Введите в любом подходящем чате `@имя_бота название песни`. Повторно используемые файлы Telegram можно отправить сразу. Остальные результаты содержат ссылку в личный чат.
+3. Чтобы заменять текстовый результат аудиофайлом после выбора, включите `/setinlinefeedback` на 100%, задайте `INLINE_CACHE_CHAT_ID` и разрешите боту писать в этот чат. Для канала потребуется право публикации.
+4. Если замена не сработала, откройте ссылку в исходном результате. Проверьте права бота и получение события `chosen_inline_result`.
+
+Участники служебного чата видят загруженные файлы. Ограничьте доступ. Команда `/set_inline` переключает обработку внутри приложения. Настройки BotFather управляются отдельно.
+
+## Команды
+
+| Для всех | Действие |
+| --- | --- |
+| `/start` | Приветствие, открытие ссылки на трек, видео, текст или приглашение |
+| `/help` | Краткая инструкция |
+| `/id` | ID пользователя и чата |
+| `/cancel` | Остановить текущую операцию или отменить ввод |
+| `/privacy` | Какие данные обрабатывают бот и внешние сервисы |
+
+### Администрирование
+
+Отправьте `/id` в личном чате, добавьте свой ID в `ADMIN_IDS` и перезапустите приложение. Управление доступно только в личной переписке с ботом.
+
+| Команда | Действие |
+| --- | --- |
+| `/admin` | Меню администратора |
+| `/statistics` | Число известных личных и прочих чатов, не отмеченных заблокированными |
+| `/set_start_msg` | Изменить приветствие |
+| `/set_inline` | Включить или отключить инлайн-поиск |
+| `/referral_system_menu` | Создать или отключить ссылку, посмотреть статистику |
+| `/broadcast` | Подготовить рассылку по личным чатам |
+
+**Рассылка.** Отправьте боту сообщение, проверьте копию и число доступных получателей. Одноразовая кнопка подтверждает конкретную копию в течение 10 минут. Одновременно выполняется одна рассылка. Получатели читаются порциями по 500, между отправками есть пауза 50 мс. При ограничении Telegram бот ждёт указанный срок и повторяет попытку один раз. Чаты, вернувшие запрет, исключаются до следующего сообщения от пользователя.
+
+Команда `/cancel` в личном чате останавливает дальнейшую отправку. Уже доставленные сообщения остаются у получателей. После перезапуска прогресс рассылки теряется. Перед повторным запуском учитывайте риск дубликатов.
+
+**Рефералы.** Код содержит от 1 до 40 латинских букв, цифр, дефисов или символов подчёркивания. Засчитывается первое появление пользователя в базе по активной ссылке `?start=ref_код`. Повторный переход не меняет источник. Отключение сохраняет статистику.
+
+## Эксплуатация
+
+### Ограничения одного процесса
+
+| Параметр | Значение |
+| --- | --- |
+| Текстовый запрос | 1–300 символов |
+| Входной файл Telegram | До 20 МиБ |
+| Готовый файл | До 49 МиБ |
+| Длительность публикации по ссылке | До 20 минут, без прямых эфиров |
+| Поиск | До 12 треков на страницу, до 10 страниц |
+| Сеансы поиска | До 500 в памяти, срок действия 1 час |
+| Обработка медиа и поиска | 3 одновременные операции, до 6 пользователей с учётом ожидающих |
+| Распознавание | Первые 12 секунд, моно, 44,1 кГц |
+
+При заполнении очереди бот предлагает повторить запрос позже. Одновременные запросы одного трека используют блокировку по ID, чтобы повторно использовать результат первой успешной загрузки. Отмена не прерывает уже начатый синхронный HTTP-запрос в потоке. Для YouTube Music выделен отдельный пул из трёх потоков.
+
+### Данные и резервные копии
+
+- SQLite хранит настройки, ID пользователей и чатов, время первого появления, рефералы, метаданные треков, совпадения, исходные ссылки на видео и Telegram `file_id`. Автоматической очистки этих записей нет. Применяйте собственную политику хранения и ограничьте доступ к резервным копиям.
+- Поисковые кнопки привязаны к пользователю и чату. После перезапуска нужно повторить поиск. Черновики, очередь и текущие задания также находятся в памяти.
+- Временные медиафайлы удаляются при выходе из операции. После аварийного завершения проверяйте свободное место и оставшиеся каталоги `music-bot-*`. Учитывайте, что промежуточные файлы могут быть больше итогового.
+- Поисковые запросы обрабатывает YouTube Music, отпечатки — Shazam, запросы текста — YouTube Music и LRCLIB. Для скачивания yt-dlp обращается к исходному сайту и его CDN. Ограничьте исходящий доступ к локальной сети и адресам инфраструктуры на уровне хоста. Проверка исходного домена не контролирует все перенаправления.
+
+SQLite работает в режиме WAL. Для согласованной копии работающей базы используйте механизм резервного копирования SQLite. Пример для стандартного локального пути при установленном `sqlite3`:
+
+```sh
+umask 077
+sqlite3 bot.sqlite3 ".backup 'backup.sqlite3'"
+sqlite3 backup.sqlite3 'PRAGMA integrity_check;'
+```
+
+Ожидаемый результат — `ok`. Перед восстановлением остановите бота, сохраните текущую базу вместе с сопутствующими файлами и восстановите копию в пустой каталог. Проверьте права на запись, задайте новый путь и выполните `--check`.
+
+### Диагностика
+
+| Симптом | Что проверить |
+| --- | --- |
+| `--check` сообщает об ошибке авторизации | Сверьте привязку секрета с нужным ботом и доступ к `api.telegram.org`. При раскрытии токена перевыпустите его в BotFather. |
+| Telegram возвращает конфликт polling | Найдите второй процесс с тем же токеном и проверьте webhook. |
+| Поиск работает, а загрузка завершается ошибкой | Проверьте ограничения источника, размер, длительность, доступ к CDN и актуальность yt-dlp. Некоторые источники требуют отдельной среды JavaScript. |
+| Трек распознан, но файл недоступен | Сопоставление и получение файла зависят от разных провайдеров. Откройте ссылки под результатом. |
+| `SQLite OperationalError` | Проверьте путь, права на каталог, свободное место и другие процессы записи. |
+| Старые кнопки не работают | Повторите поиск в том же чате. После истечения сеанса старые индексы недействительны. |
+
+### Рост нагрузки
+
+Текущая архитектура рассчитана на один экземпляр. Перед публичным запуском измерьте задержку поиска и отправки, долю отказов при заполненной очереди, ответы Telegram 429, время работы FFmpeg и расход диска на собственном трафике.
+
+Если очередь регулярно заполняется, отделите приём обновлений от медиазаданий. Для нескольких обработчиков понадобятся общие состояния поиска и блокировки, постоянная очередь с защитой от повторной доставки и общее хранилище. Для больших рассылок потребуется хранить прогресс по каждому получателю. Простое увеличение числа процессов с тем же токеном вызовет конфликт polling.
+
+## Разработка
+
+| Файл | Ответственность |
+| --- | --- |
+| [bot.py](bot.py) | Маршрутизация обновлений, поиск, выдача, сеансы, отмена и запуск |
+| [core.py](core.py) | Проверка ссылок, нормализация данных и клавиатуры |
+| [services.py](services.py) | YouTube Music, ShazamIO, LRCLIB, FFmpeg и yt-dlp |
+| [telegram_client.py](telegram_client.py) | Подключение к Telegram с обычным токеном или облачной привязкой |
+| [admin.py](admin.py) | Права, настройки, рассылки и реферальные ссылки |
+| [store.py](store.py) | SQLite, индексы и пакетная обработка данных |
+| [tests/](tests/) | Тесты обработчиков, диспетчера, базы и медиапроцессов |
+
+Локальные тесты не требуют токена. Сетевые ответы заменены тестовыми данными. Проверка FFmpeg запускает реальный процесс и использует синтетическую тишину.
 
 ```sh
 python -m unittest discover -s tests -v
+docker build --target test -t music-bot:test .
+docker run --rm --network none music-bot:test
 ```
 
-The suite contains 25 tests covering URL validation, keyboards, callbacks, caching, admin access, referral attribution, cancellation and inline handlers.
+[GitHub Actions](.github/workflows/ci.yml) запускает тесты для Python 3.11 и 3.12 и проверяет тестовый образ без сети. Перед выпуском проверьте на отдельном тестовом боте команды, переход между страницами, распознавание разрешённой записи, повторную выдачу из кеша и инлайн-режим. Для проверки рассылок используйте изолированную базу только с тестовыми получателями.
 
-Separate live service checks have covered music search, MP3 and MP4 downloads, lyrics retrieval and Shazam recognition. Complete Telegram workflows, including inline media replacement and broadcasts, still need end-to-end verification in the deployment environment.
+### Внешние проекты
 
-## Project structure
-
-```text
-bot.py             Message handlers, search, recognition and media delivery
-core.py            Validation and keyboard construction
-admin.py           Admin commands, broadcasts and referral management
-store.py           SQLite persistence
-tests/             Unit and handler tests
-requirements.txt   Python dependencies
-.env.example       Configuration template
-Dockerfile         Container setup
-```
-
-## Current limits
-
-- Incoming files: up to 20 MB.
-- Outgoing audio and video: up to 49 MB.
-- Downloaded publications: up to 20 minutes.
-- Up to three concurrent operations and six users with active or queued work.
-- Private, age-restricted and region-restricted media are unsupported; browser cookies are not used.
-- Text phrases use YouTube Music search rather than a dedicated full-text lyrics index.
-- Live downloads have been checked on YouTube; other supported sites still need verification.
-- Search results may repeat between mixed search and song-only pages.
-- Cancelling a request may leave an underlying search thread running until its network timeout.
-
-External services can change their interfaces or restrict requests. Keep the dependencies updated. For public hosting, restrict outbound access to local and infrastructure addresses because media downloaders follow third-party redirects.
-
-Use downloads only for content you are permitted to access and save. Search queries, media and track metadata are processed by the relevant external services; `/privacy` describes this to users.
-
-## Main dependencies
-
-[aiogram](https://docs.aiogram.dev/) · [ytmusicapi](https://ytmusicapi.readthedocs.io/) · [yt-dlp](https://github.com/yt-dlp/yt-dlp) · [ShazamIO](https://github.com/shazamio/ShazamIO) · [FFmpeg](https://ffmpeg.org/) · [LRCLIB](https://lrclib.net/docs)
+[Telegram Bot API](https://core.telegram.org/bots/api) · [aiogram](https://docs.aiogram.dev/) · [ShazamIO](https://github.com/shazamio/ShazamIO) · [ytmusicapi](https://ytmusicapi.readthedocs.io/) · [yt-dlp](https://github.com/yt-dlp/yt-dlp) · [FFmpeg](https://ffmpeg.org/) · [LRCLIB](https://lrclib.net/docs)
